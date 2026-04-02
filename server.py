@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, Response
 
 from tracker.barbell_tracker import BarbellTracker
 from data.athlete_manager import AthleteManager
@@ -38,6 +38,18 @@ async def root():
 @app.get("/health")
 async def health():
     return {"status": "ok", "time": time.time()}
+
+@app.get("/marker/{marker_id}")
+async def get_marker(marker_id: int = 0):
+    dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+    marker_size = 400
+    img = np.zeros((marker_size, marker_size), dtype=np.uint8)
+    img = cv2.aruco.generateImageMarker(dictionary, marker_id % 50, marker_size, img, 1)
+    border = 40
+    bordered = np.ones((marker_size + border*2, marker_size + border*2), dtype=np.uint8) * 255
+    bordered[border:border+marker_size, border:border+marker_size] = img
+    _, buf = cv2.imencode(".png", bordered)
+    return Response(content=buf.tobytes(), media_type="image/png")
 
 
 @app.websocket("/ws/{session_id}")
@@ -69,6 +81,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
             elif msg["type"] == "config":
                 _apply_config(msg, session_data)
                 await websocket.send_text(json.dumps({"type": "config_ack"}))
+            elif msg["type"] == "reset_reps":
+                tracker.reset_reps()
+                await websocket.send_text(json.dumps({"type": "reps_reset", "reps": 0}))
 
             elif msg["type"] == "force_stop":
                 session = tracker.force_stop_lift()
@@ -79,7 +94,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                         "type": "lift_complete",
                         "session": payload,
                     }))
-
+            
             elif msg["type"] == "export":
                 await _handle_export(msg, session_data, websocket)
 
@@ -126,6 +141,11 @@ async def _process_frame(msg: dict, sd: dict) -> dict:
         "detected": result["detected"],
         "recording": result["recording"],
         "velocity": round(result["velocity"], 1),
+        "reps": result["reps"],
+        "rep_counted": result.get("rep_counted", False),
+        "phase": result.get("phase", ""),
+        "phase_reps": result.get("phase_reps", {}),
+        "marker_id": result.get("marker_id"),
         "frame": sd["frame_count"],
     }
 
@@ -154,6 +174,7 @@ def _session_summary(session) -> dict:
         "path": [[int(p.x), int(p.y)] for p in session.points],
         "velocities": [round(p.velocity, 1) for p in session.points],
         "timestamps": [round(p.timestamp - session.start_time, 3) for p in session.points],
+        "reps": session.reps,
     }
 
 
